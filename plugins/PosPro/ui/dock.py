@@ -3068,7 +3068,26 @@ class PosProDock(PluginWindow):
     def update_actions(self):
         """Buttons that cannot work yet are off (with the reason as their tooltip)."""
         p = self.project
-        if p is None or self.task is not None or self._marine:
+        if p is None or self.task is not None:
+            return
+        if self._marine:
+            # 2.11.1: marine jobs share the Processing / Review / Export pages; their buttons follow the recordings
+            # and the processed trajectory, not the (empty) rover files (Sean, 8 Dec: PROCESS stayed greyed out)
+            have_recs = bool(self.marine_recordings_all())
+            have_qc = bool(self.qc)
+            rules = [("process", "b_run", have_recs, "Add the sonar recordings first (Data)"),
+                     ("review", "b_detect", have_qc, "Process first"),
+                     ("review", "b_editor", have_qc, "Process first"),
+                     ("export", "b_export", have_qc, "Process first")]
+        else:
+            rules = None
+        if rules is not None:
+            for page, name, ok, why in rules:
+                b = getattr(self.page.get(page), name, None)
+                if b is None:
+                    continue
+                b.setEnabled(bool(ok))
+                b.setToolTip("" if ok else why)
             return
         have_files = bool(p.cfg["rover"].get("files"))
         have_ex = bool(p.cfg["rover"].get("extract"))
@@ -3163,7 +3182,32 @@ class PosProDock(PluginWindow):
     def toast(self, text, level="ok"):
         self.toast_w.show_message(text, level)
 
+    def log_folder(self):
+        """01_PosPro/LOG (2.11.1): PosPro's log is also written to disk, one file a day (pospro_YYYYMMDD.log)."""
+        p = self.project
+        if p is None:
+            return None
+        try:
+            if getattr(p, "dcs", None) is not None:
+                return p.dcs.stage_dir("pospro", "log", create=True)
+            d = os.path.join(os.path.dirname(p.work_dir), "log")
+            os.makedirs(d, exist_ok=True)
+            return d
+        except Exception:       # noqa: BLE001
+            return None
+
+    def _log_to_file(self, line):
+        d = self.log_folder()
+        if not d:
+            return
+        try:
+            with open(os.path.join(d, "pospro_%s.log" % time.strftime("%Y%m%d")), "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d ") + line + "\n")
+        except OSError:
+            pass
+
     def log(self, level, text):
+        self._log_to_file("%s %s %s" % (time.strftime("%H:%M:%S"), level.upper(), text))
         if level in ("warning", "error"):
             self.toast(text if len(text) < 300 else text[:300] + "\u2026", "warn" if level == "warning" else "bad")
         self._log_lines.append("%s %s %s" % (time.strftime("%H:%M:%S"), level.upper(), text))

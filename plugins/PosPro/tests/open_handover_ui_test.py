@@ -41,6 +41,14 @@ try:
     dock.set_project(mp)
     harness.settle()
     assert dock._marine and dock.stack.currentWidget() in dock._mscroll
+    # 2.11.1: PROCESS follows the recordings on a marine job (it stayed off: "Read the rover files first")
+    dock.page["process"].b_run.setEnabled(False)
+    dock.update_steps()
+    assert dock.page["process"].b_run.isEnabled(), dock.page["process"].b_run.toolTip()
+    lf = dock.log_folder()
+    dock.log("info", "log file check")
+    assert lf and any("log file check" in open(os.path.join(lf, f)).read() for f in os.listdir(lf)), lf
+    print("marine job: PROCESS on; log written to %s" % os.path.relpath(lf, tmp))
     dock.goto_page("install")                   # a marine page of its own (not one shared with mobile mapping)
     harness.settle()
     assert dock.stack.currentWidget() in dock._mscroll

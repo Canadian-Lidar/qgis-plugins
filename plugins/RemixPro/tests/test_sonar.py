@@ -450,3 +450,29 @@ class TestRealRecording(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_rover_base_folder(tmp_path):
+    """RemixPro 1.4.1 (Sean, Edmundston, 8 Dec 2026): a TidalCal project's 02_GNSS_Rover_Base holds both receivers'
+    downloads. A name saying both rover and base decides nothing: each file takes the role the same file has in
+    GNSS Base RS2/ or GNSS Rover M2/, else rover."""
+    import zipfile
+    from RemixPro.core import gnssfiles as G
+    job = tmp_path / "Edmunston"
+    sv = job / "SVLOG"
+    sv.mkdir(parents=True)
+    rec = sv / "2026-11-04-20-22.svlz"
+    rec.write_bytes(b"")
+    for folder, stamp in (("GNSS Base RS2", "20261104193750"), ("GNSS Rover M2", "20261104201535"),
+                          ("Project/Edmunston/02_GNSS_Rover_Base", "20261104193750"),
+                          ("Project/Edmunston/02_GNSS_Rover_Base", "20261104201535")):
+        d = job / folder
+        d.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(d / ("Reach_%s.zip" % stamp), "w") as z:
+            z.writestr("Reach_raw_%s_RINEX_3_03/Reach_raw_%s.26O" % (stamp, stamp), "obs %s" % stamp)
+    roles = {}
+    for g in G.find(str(rec)):
+        roles.setdefault(g.name, set()).add(g.role)
+    assert roles == {"Reach_raw_20261104193750.26O": {"base"}, "Reach_raw_20261104201535.26O": {"rover"}}, roles
+    assert G.role_of("02_GNSS_Rover_Base", "Reach_x.zip") is None and G.role_of("Base", "x.26O") == "base"
+    assert G.role_of("Rover_Base", "Reach_Base_1.zip") == "base"
