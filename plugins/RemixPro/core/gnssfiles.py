@@ -39,14 +39,29 @@ def file_type(name):
     return None
 
 
-def is_base(*names):
-    """'base' as a word part of any folder / zip / file name (Base, Reach_Base_..., base_station), but not the
-    corrections a rover received (Reach_base_....RTCM3 is never used anyway)."""
+_WORD = r"(^|[^a-z])%s([^a-z]|$)"
+
+
+def role_of(*names):
+    """'base' / 'rover' from the names, the most specific part first (file, then zip, then the folders up), or None
+    when no part says one without the other. A part naming both ('02_GNSS_Rover_Base', a TidalCal project's folder
+    holding both receivers' downloads) says nothing (RemixPro 1.4.1: it made the boat's own receiver a base,
+    Sean's Edmundston job, 8 Dec 2026)."""
+    parts = []
     for n in names:
-        for part in re.split(r"[\\/]", n or ""):
-            if re.search(r"(^|[^a-z])base([^a-z]|$)", clean_name(part).lower()):
-                return True
-    return False
+        parts += [p for p in re.split(r"[\\/]", n or "") if p]
+    for part in reversed(parts):
+        low = clean_name(part).lower()
+        b = bool(re.search(_WORD % "base", low))
+        r = bool(re.search(_WORD % "rover", low))
+        if b != r:
+            return "base" if b else "rover"
+    return None
+
+
+def is_base(*names):
+    """'base' as a word in the names (see role_of; a name saying both rover and base does not count)."""
+    return role_of(*names) == "base"
 
 
 class GnssFile:
@@ -96,8 +111,10 @@ def _from_zip(path):
             for m in z.namelist():
                 if m.endswith("/") or file_type(m) is None:
                     continue
-                role = "base" if is_base(path, m) else "rover"
-                out.append(GnssFile(path, m, role))
+                role = role_of(path, m)
+                g = GnssFile(path, m, role or "rover")
+                g.sure = role is not None
+                out.append(g)
     except (OSError, zipfile.BadZipFile):
         pass
     return out
@@ -138,10 +155,30 @@ def find(recording, extra_roots=()):
                     for g in _from_zip(p):
                         add(g)
                 elif file_type(n):
-                    add(GnssFile(p, None, "base" if is_base(os.path.relpath(p, root)) else "rover"))
-    # an unzipped download and its zip: keep the unzipped files only
-    plain = {(g.role, g.name) for g in out if not g.member}
-    return [g for g in out if not (g.member and (g.role, g.name) in plain)]
+                    role = role_of(os.path.relpath(p, root))
+                    g = GnssFile(p, None, role or "rover")
+                    g.sure = role is not None
+                    add(g)
+    # a file whose names say nothing (a folder holding both receivers' downloads) takes the role the same file has
+    # where its names do say (the base's download in Base/, the boat's in Rover/); else it is the rover's
+    sure = {}
+    for g in out:
+        if getattr(g, "sure", True):
+            sure.setdefault(g.name.lower(), g.role)
+    for g in out:
+        if not getattr(g, "sure", True):
+            g.role = sure.get(g.name.lower(), "rover")
+    # the same file found more than once (an unzipped download and its zip, or copies in other folders): once,
+    # the unzipped one first
+    keep, seen_names = [], set()
+    for g in sorted(out, key=lambda g: (g.member is not None, not getattr(g, "sure", True))):
+        k = (g.role, g.name.lower(), g.size)
+        if k in seen_names:
+            continue
+        seen_names.add(k)
+        keep.append(g)
+    order = {id(g): i for i, g in enumerate(out)}
+    return sorted(keep, key=lambda g: order[id(g)])
 
 
 def rinex_span(gf):

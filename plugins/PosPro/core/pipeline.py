@@ -499,7 +499,7 @@ def base_obs_file(project, base, ctx):
     if not obs:
         raise StepError("the base station %s has no RINEX observation file (%s)"
                         % (base.get("name", ""), ", ".join(skipped) or "no files"))
-    plain = obs
+    plain = _base_obs_needed(project, obs, ctx, base)
     if len(plain) == 1:
         return plain[0]
     # concatenate bodies of RINEX files that have the same observation types;
@@ -522,11 +522,18 @@ def base_obs_file(project, base, ctx):
     # in time order (by the first observation, not the path: files from different folders)
     plain = sorted(plain, key=lambda f: (first_epoch(f), f))
     t0 = types(plain[0])
-    for p in plain[1:]:
-        if types(p) != t0:
-            raise StepError("the base files %s and %s list different observation types; "
-                            "add them as separate base stations" % (os.path.basename(plain[0]), os.path.basename(p)))
     v3 = t0 and t0[0].startswith("3")
+    if any(types(p) != t0 for p in plain[1:]):
+        if v3 and all(types(p)[:1] and types(p)[0].startswith("3") for p in plain):
+            # 2.11.1: a base logging session restarted with other signals (Edmundston, 4 Nov): one file with the
+            # observation types of all of them, each record put in its column
+            if ctx is not None:
+                ctx.log("info", "base %s: the files list different observation types; merged with the types of "
+                        "all of them" % base.get("name", ""))
+            return _merge_rinex3_union(plain, project.wpath("base", base["id"], "merged.obs"))
+        bad = next(p for p in plain[1:] if types(p) != t0)
+        raise StepError("the base files %s and %s list different observation types; "
+                        "add them as separate base stations" % (os.path.basename(plain[0]), os.path.basename(bad)))
     out = project.wpath("base", base["id"], "merged.obs")
     last = ""
     with open(out, "w", encoding="ascii", errors="replace") as fo:
@@ -553,6 +560,114 @@ def base_obs_file(project, base, ctx):
                             last = stamp
                     if not skip:
                         fo.write(line)
+    return out
+
+
+def _base_obs_needed(project, obs, ctx, base):
+    """The base observation files worth merging (2.11.1): the same file once (sonar recordings each carry a copy
+    of every base file of the day) and, when the rover's time is known, only those within 10 min of it."""
+    seen, uniq = set(), []
+    for p in obs:
+        try:
+            key = (os.path.basename(p).lower().replace("base_", "", 1), os.path.getsize(p))
+        except OSError:
+            continue
+        if key not in seen:
+            seen.add(key)
+            uniq.append(p)
+    span = None
+    try:
+        span = project.capture_span()
+    except Exception:       # noqa: BLE001
+        span = None
+    if not span or len(uniq) < 2:
+        return uniq
+    keep = []
+    for p in uniq:
+        try:
+            info = rinex.header_info(p, scan_body=True)
+            a = (info["first"] - geo.GPS_EPOCH).total_seconds()
+            b = (info["last"] - geo.GPS_EPOCH).total_seconds() if info.get("last") else a + 86400
+        except Exception:       # noqa: BLE001
+            keep.append(p)
+            continue
+        if b >= span[0] - 600 and a <= span[1] + 600:
+            keep.append(p)
+    if keep and len(keep) < len(uniq) and ctx is not None:
+        ctx.log("info", "base %s: %s used (they cover the rover's time); %s not needed" % (
+            base.get("name", ""), ", ".join(os.path.basename(p) for p in keep),
+            ", ".join(os.path.basename(p) for p in uniq if p not in keep)))
+    return keep or uniq
+
+
+def _rinex3_header(path):
+    """(header lines, {system: [types]}) of a RINEX 3 observation file."""
+    lines, types, sys_ = [], {}, None
+    with open(path, "r", encoding="ascii", errors="replace") as fh:
+        for line in fh:
+            lines.append(line)
+            lab = line[60:].strip()
+            if lab == "SYS / # / OBS TYPES":
+                if line[0] != " ":
+                    sys_ = line[0]
+                    types[sys_] = []
+                types[sys_] += line[7:58].split()
+            if lab == "END OF HEADER":
+                break
+    return lines, types
+
+
+def _merge_rinex3_union(paths, out):
+    """RINEX 3 observation files with different observation types -> one file listing every type of every file
+    (per system, in first-seen order); each satellite record is written with its values in their columns and
+    blanks for types that file did not log. Epochs already written (files that overlap) are skipped."""
+    heads = [_rinex3_header(p) for p in paths]
+    union = {}
+    for _l, ty in heads:
+        for sy, lst in ty.items():
+            u = union.setdefault(sy, [])
+            u += [t for t in lst if t not in u]
+    with open(out, "w", encoding="ascii", errors="replace") as fo:
+        done = False
+        for line in heads[0][0]:
+            if line[60:].strip() == "SYS / # / OBS TYPES":
+                if not done:
+                    for sy, lst in union.items():
+                        for k in range(0, max(1, len(lst)), 13):
+                            part = lst[k:k + 13]
+                            head = ("%s  %3d" % (sy, len(lst))) if k == 0 else " " * 6
+                            fo.write(("%-6s" % head + "".join(" %3s" % t for t in part)).ljust(60) +
+                                     "SYS / # / OBS TYPES\n")
+                    done = True
+                continue
+            fo.write(line)
+        last = ""
+        for p, (hl, ty) in zip(paths, heads):
+            cols = {sy: [union[sy].index(t) for t in lst] for sy, lst in ty.items()}
+            with open(p, "r", encoding="ascii", errors="replace") as fi:
+                for _ in range(len(hl)):
+                    fi.readline()
+                skip = False
+                for line in fi:
+                    if line.startswith(">"):
+                        stamp = line[2:29]
+                        skip = stamp <= last
+                        if not skip:
+                            last = stamp
+                            fo.write(line)
+                        continue
+                    if skip:
+                        continue
+                    sy = line[:1]
+                    if sy not in cols:
+                        fo.write(line)
+                        continue
+                    body = line.rstrip("\n")[3:]
+                    vals = [""] * len(union[sy])
+                    for j, c in enumerate(cols[sy]):
+                        vals[c] = body[16 * j:16 * j + 16]
+                    rec = line[:3] + "".join(v.ljust(16) for v in vals)
+                    fo.write(rec.rstrip() + "\n")
     return out
 
 
