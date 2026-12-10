@@ -161,6 +161,23 @@ def overlaps(spans, min_s=5.0):
     return out
 
 
+def label_of(name, paths, names):
+    """A recording's name, with its folder when another recording of the job has the same name (RemixPro numbers
+    recordings per day folder, so two folders can each hold a 20261104_001)."""
+    if list(names).count(name) < 2:
+        return name
+    d = os.path.dirname(os.path.abspath(paths[0]))
+    if os.path.basename(d).upper() == "CLRAW":
+        d = os.path.dirname(os.path.dirname(d))
+    return "%s (%s)" % (name, os.path.basename(d) or d)
+
+
+def same_names(names):
+    """The names held by more than one recording."""
+    names = list(names)
+    return sorted({n for n in names if names.count(n) > 1})
+
+
 def is_sbas_log(name):
     """Emlid's SBAS message log (.26B), not a RINEX navigation file: never given to the engine as one."""
     return bool(re.search(r"\.\d\d[bB]$|\.sbs$", str(name)))
@@ -1022,15 +1039,19 @@ def process(project, ctx, atx=None):
     recs = recordings(project.dcs)
     if not recs:
         raise MarineError("the job has no sonar recordings (.clraw made by RemixPro)")
-    spans = {}
-    for paths in recs:
-        r = SonarRecording(paths)
-        spans[r.name] = r.span()
+    opened = [(paths, SonarRecording(paths)) for paths in recs]
+    names = [r.name for _p, r in opened]
+    spans = {label_of(r.name, paths, names): r.span() for paths, r in opened}
     ov = overlaps(spans)
     if ov:
         raise MarineError("recordings cover the same time: %s. Untick one of each on the Data page (PosPro would "
                           "put the boat in two places at once)" % "; ".join(
                               "%s and %s (%.0f s)" % (a, b, d) for a, b, d in ov))
+    dup = same_names(names)
+    if dup:
+        raise MarineError("two recordings in different folders are both called %s. Untick one on the Data page, or "
+                          "make them again in RemixPro into one folder (it numbers each day's recordings in turn)"
+                          % " and ".join(dup))
     wdir = project.wpath("marine", "x")[:-2]
     parts, summary, heads = [], {"recordings": [], "notes": []}, {}
     motion = {}

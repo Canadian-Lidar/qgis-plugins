@@ -476,3 +476,27 @@ def test_rover_base_folder(tmp_path):
     assert roles == {"Reach_raw_20261104193750.26O": {"base"}, "Reach_raw_20261104201535.26O": {"rover"}}, roles
     assert G.role_of("02_GNSS_Rover_Base", "Reach_x.zip") is None and G.role_of("Base", "x.26O") == "base"
     assert G.role_of("Rover_Base", "Reach_Base_1.zip") == "base"
+
+
+def test_loose_recordings_one_folder(tmp_path):
+    """1.5.0 (Sean, 9 Dec): SonarView recordings outside a job's day folders all go to <out>/<YYYYMMDD>/CLRAW/
+    (was one <out>/<recording>/clraw/ folder each), and a DCS job made in the output folder finds every one."""
+    from dcs_core.project import DcsProject
+    src = tmp_path / "TidalCal" / "Sonar"
+    src.mkdir(parents=True)
+    make_svlz(str(src / "2026-09-21-10-00.svlz"), seconds=1.0)
+    make_svlz(str(src / "2026-09-21-11-00.svlz"), seconds=1.0)
+    out = str(tmp_path / "TidalCal" / "RemixPro")
+    day = time.strftime("%Y%m%d", time.gmtime(T0))
+    clr = os.path.join(out, day, "CLRAW")
+    items = sources.scan([str(src)])
+    assert len(items) == 2
+    made = [make.run(it, [sources.CLRAW], out)[sources.CLRAW] for it in items]
+    assert {m["folder"] for m in made} == {clr}
+    assert sorted(f for m in made for f in m["files"]) == ["%s_001_001.clraw" % day, "%s_002_001.clraw" % day]
+    assert sorted(os.listdir(out)) == [day]
+    assert all(make.state(out, it, sources.CLRAW) == "current" for it in items)
+    assert all(make.run(it, [sources.CLRAW], out)[sources.CLRAW]["state"] == "current" for it in items)
+    p = DcsProject.create(out, "Job") if hasattr(DcsProject, "create") else None
+    if p is not None:
+        assert len(clraw.group_recordings(p.sonar_clraw_files(), sonar=True)) == 2

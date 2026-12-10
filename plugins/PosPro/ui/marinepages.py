@@ -325,8 +325,11 @@ class MDataPage(MPage):
         self.dock.show_coverage(self.cov, bases=False)
         self._filling = True
         spans = {}
-        for r, paths, used, added in self.dock.marine_recordings_all():
-            name = r.name if not isinstance(r, Exception) else os.path.basename(paths[0])
+        allr = self.dock.marine_recordings_all()
+        names = [r.name for r, _p, used, _a in allr if used and not isinstance(r, Exception)]
+        for r, paths, used, added in allr:
+            name = (marine.label_of(r.name, paths, names) if not isinstance(r, Exception)
+                    else os.path.basename(paths[0]))
             label = name
             if not isinstance(r, Exception):
                 a, b = r.span()
@@ -344,9 +347,16 @@ class MDataPage(MPage):
             self.files.addItem(it)
         self._filling = False
         ov = marine.overlaps(spans)
-        self.overlap.setText("Recordings covering the same time: %s. Untick one of each: the boat cannot be in two "
-                             "places at once." % "; ".join("%s and %s" % (a, b) for a, b, _d in ov) if ov else "")
-        self.overlap.setVisible(bool(ov))
+        dup = marine.same_names(names)
+        msg = []
+        if ov:
+            msg.append("Recordings covering the same time: %s. Untick one of each: the boat cannot be in two "
+                       "places at once." % "; ".join("%s and %s" % (a, b) for a, b, _d in ov))
+        if dup:
+            msg.append("Two recordings in different folders are both called %s: untick one, or make them again in "
+                       "RemixPro into one folder." % " and ".join(dup))
+        self.overlap.setText(" ".join(msg))
+        self.overlap.setVisible(bool(msg))
         for r in self.recs():
             if isinstance(r, Exception):
                 self.form.addRow(_key("Recording"), _val(str(r)))
@@ -393,9 +403,13 @@ class MDataPage(MPage):
         ok = [r for r in self.recs() if not isinstance(r, Exception)]
         if not ok:
             return "todo", "no sonar recordings in the job"
-        ov = marine.overlaps({r.name: r.span() for r in ok})
+        names = [r.name for r in ok]
+        ov = marine.overlaps({marine.label_of(r.name, [r.files[0].path],
+                                              names): r.span() for r in ok})
         if ov:
             return "warn", "%d pair%s of recordings at the same time" % (len(ov), "s" if len(ov) > 1 else "")
+        if marine.same_names(names):
+            return "warn", "two recordings with the same name"
         return "done", "%d recording%s" % (len(ok), "s" if len(ok) > 1 else "")
 
 

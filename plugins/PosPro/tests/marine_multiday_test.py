@@ -69,6 +69,10 @@ def test_multiday():
         except marine.MarineError as e:
             assert "same time" in str(e), e
         dcs.set_sonar_selection(excluded=[c])
+        # RemixPro 1.5.0 numbers each output folder's day: a recording of another time with the same name in
+        # another folder is labelled with its folder and refused until one is left out
+        assert marine.label_of("20260921_001", [c], ["20260921_001"] * 2).endswith("(Salvaged)")
+        assert marine.same_names(["a", "b", "a"]) == ["a"]
         # each recording with the base covering it; none covering -> the reason, not a silent wrong base
         ra, rb = [SonarRecording(ps) for ps in marine.recordings(dcs)]
         xyz = list(marine.llh_to_ecef(45.96, -66.64, 20.0))
