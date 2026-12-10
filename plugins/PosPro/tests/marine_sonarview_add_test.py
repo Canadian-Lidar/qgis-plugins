@@ -68,7 +68,8 @@ try:
     assert dock.task is None
     recs = dock.marine_recordings_all()
     assert len(recs) == 2, recs
-    made = [f for f in dcs.sonar_clraw_files() if os.sep + "CLRAW" + os.sep in f]
+    made = [f for f in dcs.sonar_clraw_files() if os.sep + "CLRAW" + os.sep in f
+            and os.sep + "Sonar" + os.sep not in f]       # the first day's (RemixPro 1.5.0: Sonar/<day>/CLRAW)
     assert made and all(os.path.basename(os.path.dirname(os.path.dirname(f))) == "20260922" for f in made), made
     assert all(f.startswith(dcs.job_folder) for f in made)
     print("SonarView .svlz added: RemixPro made %s; the job has %d recordings" % (

@@ -12,8 +12,10 @@ like the mapper's own recordings: <job>/<YYYYMMDD>/CLRAW/YYYYMMDD_NNN_SSS.clraw,
 recording started, NNN the recording's number in that day (the next free one, kept for the recording when it is
 made again: CLRAW/.remixpro/lines.json), SSS the file of the recording. The job is the open DCS project's job folder
 (a project made with DCS Core 1.18.0 or later), else the folder holding the recording's day folder
-(<job>/<YYYYMMDD>/SONAR/<recording>.svlz). Its note is CLRAW/.remixpro/<recording>.json. Otherwise (no day folder)
-it goes to <out_root>/<recording>/clraw/ as before.
+(<job>/<YYYYMMDD>/SONAR/<recording>.svlz), else (1.5.0) the output folder itself:
+<out_root>/<YYYYMMDD>/CLRAW/, so every recording of a day sits in one folder and a PosPro job made in (or above)
+the output folder finds them all. Its note is CLRAW/.remixpro/<recording>.json. Before 1.5.0 the last case went to
+<out_root>/<recording>/clraw/ (one folder per recording); those are left where they are.
 
 Each output folder holds .made_from.json: what it was made from (file names and sizes, the lever arm, the
 ephemeris file's size, the RemixPro version). Asking again costs nothing when that still matches; it is
@@ -92,23 +94,27 @@ def day_of(item):
     return time.strftime("%Y%m%d", time.gmtime(float(t))) if t else None
 
 
-def day_clraw(item):
-    """<job>/<YYYYMMDD>/CLRAW of a SonarView recording (see the module text), or None (the old place)."""
+def day_clraw(item, out_root=None):
+    """<job>/<YYYYMMDD>/CLRAW of a SonarView recording (see the module text), or None (not a SonarView
+    recording). With no job, out_root takes its place (1.5.0)."""
     job = getattr(item, "day_job", None) or job_of(item)
+    if not job and getattr(item, "sonar_file", None) and out_root:
+        job = out_root
     day = day_of(item)
     return os.path.join(job, day, DAY_CLRAW) if job and day else None
 
 
 def target(out_root, item, kind):
     if kind == CLRAW:
-        d = day_clraw(item)
+        d = day_clraw(item, out_root)
         if d:
             return d
     return os.path.join(out_root, item.name, kind)
 
 
 def _note_path(folder, item):
-    if os.path.basename(folder) == DAY_CLRAW and item is not None and day_clraw(item) == folder:
+    if (item is not None and os.path.basename(folder) == DAY_CLRAW
+            and _DAY.match(os.path.basename(os.path.dirname(folder)))):
         return os.path.join(folder, DAY_NOTES, item.name + ".json")
     return os.path.join(folder, NOTE)
 
@@ -251,7 +257,9 @@ def run(item, kinds, out_root, progress=None, cancelled=None, force=False):
         try:
             result[CLRAW] = _make_clraw(item, out_root, lambda f: progress and progress(f), stop)
         except BaseException:
-            for d in (os.path.join(out_root, item.name), out_root):
+            dc = day_clraw(item, out_root) or out_root      # no empty folders left by a cancel
+            for d in (os.path.join(dc, DAY_NOTES), dc, os.path.dirname(dc), os.path.join(out_root, item.name),
+                      out_root):
                 try:
                     os.rmdir(d)
                 except OSError:
@@ -381,7 +389,7 @@ def _make_certus(item, out_root, kinds, prog, stop):
 def _make_clraw(item, out_root, prog, stop):
     from . import sonar
     final = target(out_root, item, CLRAW)
-    day = day_clraw(item) == final
+    day = os.path.basename(final) == DAY_CLRAW
     if day:
         os.makedirs(final, exist_ok=True)
         line = day_line(final, item)
